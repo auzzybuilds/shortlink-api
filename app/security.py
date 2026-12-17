@@ -34,6 +34,13 @@ def verify_password(password: str, password_hash: str | None) -> bool:
         return False
 
 
+def password_needs_rehash(password_hash: str) -> bool:
+    try:
+        return _password_hasher.check_needs_rehash(password_hash)
+    except InvalidHashError:
+        return False
+
+
 def generate_token() -> str:
     return f"slk_{secrets.token_urlsafe(32)}"
 

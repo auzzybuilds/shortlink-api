@@ -16,6 +16,7 @@ from app.security import (
     hash_password,
     hash_token,
     new_id,
+    password_needs_rehash,
     verify_password,
 )
 
@@ -88,7 +89,16 @@ async def login(
     )
     if user is None or not password_ok:
         raise APIError(401, "invalid_credentials", "Email or password is incorrect.")
+    new_hash: str | None = None
+    if await run_in_threadpool(password_needs_rehash, user["password_hash"]):
+        # Upgrade old hashes after a successful login when Argon2 settings change.
+        new_hash = await run_in_threadpool(hash_password, payload.password)
     async with conn.transaction():
+        if new_hash is not None:
+            await conn.execute(
+                "UPDATE users SET password_hash = %s WHERE id = %s",
+                (new_hash, user["id"]),
+            )
         token, expires_at = await _issue_token(conn, user["id"], settings.token_ttl_days)
     return AuthResponse(
         user=UserOut(id=str(user["id"]), email=user["email"], created_at=user["created_at"]),

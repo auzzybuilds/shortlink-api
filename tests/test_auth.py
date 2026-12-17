@@ -83,6 +83,33 @@ def test_login_returns_a_new_token(client):
     assert body["token"] != registered["token"]
 
 
+def test_login_upgrades_an_outdated_password_hash(client):
+    from argon2 import PasswordHasher
+
+    user = register_user(client)
+    old_hash = PasswordHasher(time_cost=1, memory_cost=8192, parallelism=1).hash(DEFAULT_PASSWORD)
+    with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as conn:
+        conn.execute(
+            "UPDATE users SET password_hash = %s WHERE email = %s",
+            (old_hash, "avery@example.com"),
+        )
+
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"email": "avery@example.com", "password": DEFAULT_PASSWORD},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["user"]["id"] == user["user"]["id"]
+
+    with psycopg.connect(TEST_DATABASE_URL) as conn:
+        new_hash = conn.execute(
+            "SELECT password_hash FROM users WHERE email = %s", ("avery@example.com",)
+        ).fetchone()[0]
+    assert new_hash != old_hash
+    assert new_hash.startswith("$argon2id$v=19$m=19456,t=2,p=1$")
+    assert "password_hash" not in response.text
+
+
 def test_login_rejects_wrong_password_and_unknown_email_the_same_way(client):
     register_user(client)
     wrong_password = client.post(
