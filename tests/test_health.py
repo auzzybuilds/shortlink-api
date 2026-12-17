@@ -15,7 +15,23 @@ def test_healthz_does_not_expose_details(client):
     assert response.json() == {"status": "ok", "service": "ShortLink API", "version": "1.0.0"}
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["Content-Security-Policy"] == "default-src 'none'; frame-ancestors 'none'"
+    assert response.headers["Permissions-Policy"] == "camera=(), geolocation=(), microphone=()"
     assert response.headers["X-Request-ID"]
+    assert "Strict-Transport-Security" not in response.headers
+
+
+def test_production_adds_hsts_and_docs_keeps_swagger_assets_allowed(make_client):
+    client = make_client(environment="production")
+    response = client.get("/healthz")
+    assert response.headers["Strict-Transport-Security"] == "max-age=31536000; includeSubDomains"
+
+    docs = client.get("/docs")
+    assert docs.status_code == 200
+    assert "Content-Security-Policy" not in docs.headers
+    openapi = client.get("/openapi.json")
+    assert openapi.status_code == 200
+    assert openapi.headers["Content-Security-Policy"] == "default-src 'none'; frame-ancestors 'none'"
 
 
 def test_root_lists_entry_points(client):

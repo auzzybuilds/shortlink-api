@@ -238,6 +238,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
+        if not (path == "/redoc" or path == "/docs" or path.startswith("/docs/")):
+            # Swagger UI and ReDoc load their own scripts and styles; every
+            # other response is JSON, HTML-free redirect or an empty 204.
+            response.headers.setdefault(
+                "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"
+            )
+        if settings.environment.lower() == "production":
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
 
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         logger.info(
