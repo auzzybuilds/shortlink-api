@@ -69,7 +69,7 @@ Interactive OpenAPI docs are at `/docs` while the service is running.
 
 FastAPI handles HTTP routing, Pydantic validates request bodies and response models. A small middleware wraps every request: it adds a request ID, checks `Content-Length` against the body limit, applies the IP rate limit, catches unexpected errors, adds response headers and writes one JSON log line. An ASGI wrapper counts bytes actually read from the request stream, so chunked bodies that skip `Content-Length` also stop with `413` once they pass the limit.
 
-PostgreSQL stores users, API tokens, links and click rows. `psycopg` uses an async connection pool. SQL migrations are plain `.sql` files in `migrations/`. On startup (or with `python -m app.migrate`), the service takes a PostgreSQL advisory lock, checks applied migration checksums and applies any new files in order.
+PostgreSQL stores users, API tokens, links and click rows. `psycopg` uses an async connection pool. SQL migrations are plain `.sql` files in `migrations/`. On startup (or with `python3 -m app.migrate`), the service takes a PostgreSQL advisory lock, checks applied migration checksums and applies any new files in order.
 
 A protected route depends on `get_current_auth`: it reads the bearer token, hashes it and looks for a non-revoked, non-expired row in `api_tokens`. A token only works while its row exists, so logout is an immediate server-side revoke.
 
@@ -101,7 +101,7 @@ python3 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-dev.txt
 export DATABASE_URL='postgresql://shortlink:shortlink@localhost:5432/shortlink'
-python -m app.migrate
+python3 -m app.migrate
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
@@ -120,6 +120,7 @@ Configuration comes from environment variables or `.env`:
 | `REDIRECT_RATE_LIMIT_REQUESTS` | `600` | Redirects per IP per window |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Window length in seconds |
 | `MAX_BODY_BYTES` | `65536` | Maximum request body bytes, enforced from `Content-Length` and while reading streamed/chunked bodies |
+| `TRUST_PROXY_HEADERS` | `false` | Use the rightmost `X-Forwarded-For` address as the client IP. Enable only behind one trusted reverse proxy that appends the observed address |
 | `DB_POOL_MIN_SIZE` / `DB_POOL_MAX_SIZE` | `1` / `10` | psycopg pool bounds |
 
 ## Tests
@@ -131,20 +132,20 @@ createdb shortlink_test
 TEST_DATABASE_URL='postgresql://postgres:postgres@localhost:5432/shortlink_test' pytest -q
 ```
 
-Local result on December 17, 2026 (Python 3.12.3, PostgreSQL 16.2): **35 passed in 3.25 s**.
+Local result on December 17, 2026 (Python 3.12.3, PostgreSQL 16.2): **41 passed in 4.32 s**.
 
 The tests cover:
 
 - Registration, Argon2id hashes in the database, hashed token storage, duplicate email handling, and a concurrency check that `/healthz` stays responsive while a password hash is running in a worker thread.
-- Login success and failure, token expiry, logout revocation, missing and malformed auth.
+- Login success and failure, token expiry, logout revocation, missing and malformed auth, and an upgrade of an outdated Argon2id hash after a successful login.
 - Validation errors without echoing passwords, malformed JSON, reserved and invalid slugs, bad URLs.
 - Cursor pagination across pages, private-route ownership checks, update and delete.
 - Redirects, click recording, stats aggregation, disabled, expired, deleted and unknown links.
-- Auth, API-IP, verified-token and redirect rate limits, rate-limit headers and sliding-window unit behavior, including a regression test that random unverified bearer tokens cannot bypass the API IP limit.
-- `404`/`405`/`413` error envelopes, including oversized chunked bodies and a small chunked body that succeeds, readiness `503`, security headers and JSON log formatting.
+- Auth, API-IP, verified-token and redirect rate limits, rate-limit headers and sliding-window unit behavior, including regression tests that random unverified bearer tokens cannot bypass the API IP limit, active buckets survive eviction pressure, and `X-Forwarded-For` is ignored unless `TRUST_PROXY_HEADERS` is enabled.
+- `404`/`405`/`413` error envelopes, including oversized chunked bodies and a small chunked body that succeeds, readiness `503`, CSP/Permissions-Policy headers, production HSTS, Swagger docs exemption and JSON log formatting.
 - Migration idempotency and checksum tracking.
 
-GitHub Actions runs the tests against a PostgreSQL 16 service, runs `python -m app.migrate`, and builds the Docker image with `docker build`. It also checks `docker compose config`.
+GitHub Actions runs the tests against a PostgreSQL 16 service, runs `python3 -m app.migrate`, and builds the Docker image with `docker build`. It also checks `docker compose config`.
 
 ## Load test
 
@@ -164,9 +165,9 @@ Measured on December 17, 2026. Both the API and the load client ran on the same 
 
 | Scenario | Requests | Concurrency | Failures | Throughput | p50 | p95 | p99 | Max |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Redirect + click insert | 2,000 | 40 | 0 | 303.7 req/s | 84.05 ms | 385.62 ms | 615.28 ms | 904.32 ms |
-| List links (20 per page) | 1,000 | 40 | 0 | 230.5 req/s | 121.95 ms | 451.95 ms | 721.51 ms | 996.46 ms |
-| Create link | 300 | 40 | 0 | 279.2 req/s | 103.17 ms | 367.31 ms | 486.95 ms | 716.10 ms |
+| Redirect + click insert | 2,000 | 40 | 0 | 292.3 req/s | 88.54 ms | 384.58 ms | 593.11 ms | 1,357.04 ms |
+| List links (20 per page) | 1,000 | 40 | 0 | 246.7 req/s | 111.67 ms | 447.46 ms | 684.98 ms | 824.38 ms |
+| Create link | 300 | 40 | 0 | 307.5 req/s | 82.49 ms | 344.21 ms | 469.30 ms | 626.84 ms |
 
 Correctness check after the run: expected 326 links, found 326; expected 2,000 clicks, found 2,000.
 
@@ -174,7 +175,7 @@ These are loopback numbers on a small shared two-core VM. The load generator com
 
 ## Design and security choices
 
-- Passwords use Argon2id at the OWASP minimum settings: 19 MiB memory, 2 iterations, 1 lane. Hashing and verification run in a worker thread (`run_in_threadpool`) so an expensive login or registration does not block the async event loop. Login for an unknown email still runs a dummy hash so it does not return much faster than a wrong password.
+- Passwords use Argon2id at the OWASP minimum settings: 19 MiB memory, 2 iterations, 1 lane. Hashing and verification run in a worker thread (`run_in_threadpool`) so an expensive login or registration does not block the async event loop. Login for an unknown email still runs a dummy hash so it does not return much faster than a wrong password. A successful login also rehashes the stored password when the stored Argon2 parameters are older than the current settings.
 - The redirect query uses `SELECT ... FOR KEY SHARE` inside its transaction, so a link cannot be deleted between the lookup and the click insert; the delete waits for the redirect transaction to finish.
 - Bearer tokens use 256 bits of randomness from `secrets.token_urlsafe`. The raw token is returned once; the database stores only its SHA-256 hash and never logs it.
 - All SQL uses bound parameters. The dynamic `PATCH` statement only inserts column names from a fixed whitelist.
@@ -182,15 +183,15 @@ These are loopback numbers on a small shared two-core VM. The load generator com
 - Auth and `/me` responses send `Cache-Control: no-store`.
 - A uniqueness constraint on `links.slug` is the final guard against a duplicate slug race. Generated slugs retry up to 5 times.
 - Migration files are checksummed. Changing an applied migration stops startup; add a new migration instead.
-- Responses include `X-Request-ID`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`.
+- Responses include `X-Request-ID`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy: camera=(), geolocation=(), microphone=()` and `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` (except the Swagger UI and ReDoc pages, which load their own assets). `ENVIRONMENT=production` adds `Strict-Transport-Security: max-age=31536000; includeSubDomains`.
 - The Docker image runs as an unprivileged user.
 
 ## Limits
 
 - **No live URL.** The available deployment accounts and tools did not allow creating a new public service, so this repository is not deployed. Local Docker Compose and local Python run are supported. GitHub Actions builds the Docker image but does not push or deploy it.
 - **Docker was not run in the authoring workspace.** The Dockerfile is built in CI; local verification used Python and PostgreSQL directly.
-- **Rate limits are per process and in memory.** Restarting clears them, and multiple replicas do not share counters. Each bucket keeps at most 10,000 keys and evicts the oldest key when full, so under extreme distinct-IP or distinct-token pressure an old bucket can be dropped. Use a shared store such as Redis before horizontal scaling.
-- **Client IP is `request.client.host`.** Behind a reverse proxy, configure proxy handling so per-IP limits see real client addresses.
+- **Rate limits are per process and in memory.** Restarting clears them, and multiple replicas do not share counters. Each bucket keeps at most 10,000 keys and evicts the least recently used key when full, so under extreme distinct-IP or distinct-token pressure an active bucket can still be dropped. Use a shared store such as Redis before horizontal scaling.
+- **Client IP is `request.client.host` by default.** Set `TRUST_PROXY_HEADERS=true` only behind one trusted reverse proxy that appends the address it observed to `X-Forwarded-For`; the rightmost address is used. The service does not parse a chain of several proxies.
 - **Token rows are not pruned.** Logout sets `revoked_at` and expired tokens are ignored by auth, but old rows stay in `api_tokens`; there is no cleanup job. Click rows are also kept forever; there is no retention job or rollup, so the `link_clicks` table grows with every redirect.
 - **Dev defaults in Compose.** `docker-compose.yml` uses `shortlink`/`shortlink` as the local PostgreSQL credentials and publishes port 5432 for convenience. Change them and remove the host database port for any shared or public host.
 - **Click writes are synchronous.** Each redirect waits for a database insert. This keeps stats exact but adds write load and latency to redirects.
