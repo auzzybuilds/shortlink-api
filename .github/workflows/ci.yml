@@ -40,7 +40,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
       - name: Apply migrations
-        run: python -m app.migrate
+        run: python3 -m app.migrate
       - name: Run tests
         run: pytest -q
 
@@ -52,3 +52,40 @@ jobs:
         run: docker compose config --quiet
       - name: Build image
         run: docker build -t shortlink-api:ci .
+      - name: Start Compose stack and smoke test
+        run: |
+          set -euo pipefail
+          docker compose up -d --build
+          ready=0
+          for i in $(seq 1 45); do
+            if curl -fsS http://127.0.0.1:8000/readyz >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "API did not become ready"
+            docker compose logs --no-color
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:8000/healthz
+          curl -fsS http://127.0.0.1:8000/readyz
+          token="$(curl -fsS -X POST http://127.0.0.1:8000/api/v1/auth/register \
+            -H 'Content-Type: application/json' \
+            -d '{"email":"ci-smoke@example.com","password":"correct-horse-battery"}' \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+          curl -fsS -X POST http://127.0.0.1:8000/api/v1/links \
+            -H "Authorization: Bearer $token" \
+            -H 'Content-Type: application/json' \
+            -d '{"long_url":"https://example.com/ci-smoke","slug":"ci-smoke"}' >/dev/null
+          code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/ci-smoke)"
+          if [ "$code" != "302" ]; then
+            echo "Expected 302 for /ci-smoke, got $code"
+            docker compose logs --no-color
+            exit 1
+          fi
+          echo "Compose smoke test passed: health, ready, register, create link, redirect"
+      - name: Stop Compose stack
+        if: always()
+        run: docker compose down -v --remove-orphans
