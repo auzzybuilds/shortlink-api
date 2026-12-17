@@ -1,0 +1,1 @@
+"""ShortLink API application package."""
