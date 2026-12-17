@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     redirect_rate_limit_requests: int = Field(default=600, ge=1)
     rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
     max_body_bytes: int = Field(default=64 * 1024, ge=1024)
+    trust_proxy_headers: bool = False
     db_pool_min_size: int = Field(default=1, ge=1)
     db_pool_max_size: int = Field(default=10, ge=1)
 

@@ -48,11 +48,15 @@ class SlidingWindowLimiter:
         events = self._events.get(key)
         if events is None:
             if len(self._events) >= self._max_keys:
-                # Evict the oldest inserted key in O(1); periodic sweeps above
-                # clear expired buckets without scanning on every new key.
+                # Evict the least recently used key in O(1); periodic sweeps
+                # above clear expired buckets without scanning on every new key.
                 self._events.pop(next(iter(self._events)))
             events = deque()
             self._events[key] = events
+        else:
+            # Refresh recency so active clients are not evicted ahead of idle
+            # buckets when the key table is full.
+            self._events[key] = self._events.pop(key)
 
         while events and events[0] <= cutoff:
             events.popleft()

@@ -133,3 +133,69 @@ def test_limiter_evicts_keys_instead_of_growing_forever():
         assert limiter.check(key).allowed is True
         now[0] += 1
     assert len(limiter._events) <= 3
+
+
+def test_limiter_keeps_an_active_key_when_idle_keys_are_present():
+    now = [0.0]
+    limiter = SlidingWindowLimiter(5, 10, clock=lambda: now[0], max_keys=2)
+    assert limiter.check("active").allowed is True
+    now[0] = 1.0
+    assert limiter.check("idle").allowed is True
+    now[0] = 2.0
+    assert limiter.check("active").allowed is True  # refresh recency
+    now[0] = 3.0
+    assert limiter.check("new-key").allowed is True
+    assert "active" in limiter._events
+    assert "new-key" in limiter._events
+    assert "idle" not in limiter._events
+
+
+def test_forwarded_for_is_ignored_unless_proxy_headers_are_enabled(make_client):
+    client = make_client(redirect_rate_limit_requests=1)
+    user = register_user(client)
+    create_link(client, user["token"], slug="proxy-default")
+
+    first = client.get("/proxy-default", headers={"X-Forwarded-For": "198.51.100.1"}, follow_redirects=False)
+    second = client.get("/proxy-default", headers={"X-Forwarded-For": "198.51.100.2"}, follow_redirects=False)
+    assert first.status_code == 302
+    assert second.status_code == 429
+
+
+def test_enabled_proxy_headers_use_the_last_forwarded_address(make_client):
+    client = make_client(redirect_rate_limit_requests=1, trust_proxy_headers=True)
+    user = register_user(client)
+    create_link(client, user["token"], slug="proxy-aware")
+
+    first = client.get(
+        "/proxy-aware",
+        headers={"X-Forwarded-For": "198.51.100.99, 203.0.113.10"},
+        follow_redirects=False,
+    )
+    same_client = client.get(
+        "/proxy-aware",
+        headers={"X-Forwarded-For": "203.0.113.10"},
+        follow_redirects=False,
+    )
+    other_client = client.get(
+        "/proxy-aware",
+        headers={"X-Forwarded-For": "203.0.113.11"},
+        follow_redirects=False,
+    )
+    assert first.status_code == 302
+    assert same_client.status_code == 429
+    assert other_client.status_code == 302
+
+
+def test_invalid_forwarded_for_falls_back_to_the_peer_address(make_client):
+    client = make_client(redirect_rate_limit_requests=1, trust_proxy_headers=True)
+    user = register_user(client)
+    create_link(client, user["token"], slug="proxy-invalid")
+
+    first = client.get(
+        "/proxy-invalid", headers={"X-Forwarded-For": "not-an-ip"}, follow_redirects=False
+    )
+    second = client.get(
+        "/proxy-invalid", headers={"X-Forwarded-For": "also-bad"}, follow_redirects=False
+    )
+    assert first.status_code == 302
+    assert second.status_code == 429

@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import time
 import uuid
@@ -21,8 +22,20 @@ logger = logging.getLogger("shortlink.http")
 _EXEMPT_PATHS = {"/", "/healthz", "/readyz", "/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"}
 
 
-def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+def _client_ip(request: Request, settings: Settings) -> str:
+    peer = request.client.host if request.client else "unknown"
+    if not settings.trust_proxy_headers:
+        return peer
+    forwarded = request.headers.get("x-forwarded-for")
+    if not forwarded:
+        return peer
+    # A single trusted reverse proxy appends the address it observed to the
+    # right end of X-Forwarded-For. Use that value, not a client-supplied one.
+    candidate = forwarded.split(",")[-1].strip()
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return peer
 
 
 class BodySizeLimitMiddleware:
@@ -58,12 +71,12 @@ class BodySizeLimitMiddleware:
 
 
 def _select_limit(
-    request: Request, limiters: dict[str, SlidingWindowLimiter]
+    request: Request, limiters: dict[str, SlidingWindowLimiter], settings: Settings
 ) -> tuple[SlidingWindowLimiter, str] | None:
     path = request.url.path
     if path in _EXEMPT_PATHS or path.startswith("/docs"):
         return None
-    client_ip = _client_ip(request)
+    client_ip = _client_ip(request, settings)
     if path in {"/api/v1/auth/register", "/api/v1/auth/login"}:
         return limiters["auth"], f"ip:{client_ip}"
     if path.startswith("/api/"):
@@ -165,7 +178,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status_code = 500
         response: Any = None
         rate_result: RateLimitResult | None = None
-        client_ip = _client_ip(request)
+        client_ip = _client_ip(request, settings)
         method = request.method
         path = request.url.path
 
@@ -187,7 +200,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 response = None
 
             if response is None:
-                selected = _select_limit(request, app.state.limiters)
+                selected = _select_limit(request, app.state.limiters, settings)
                 if selected is not None:
                     limiter, key = selected
                     rate_result = limiter.check(key)
