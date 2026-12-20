@@ -1,6 +1,6 @@
 # ShortLink API
 
-[![CI](https://github.com/auzzybuilds/shortlink-api/actions/workflows/ci.yml/badge.svg)](https://github.com/auzzybuilds/shortlink-api/actions/workflows/ci.yml)
+[![CI](https://github.com/verkstaddev/shortlink-api/actions/workflows/ci.yml/badge.svg)](https://github.com/verkstaddev/shortlink-api/actions/workflows/ci.yml)
 
 A small URL-shortener backend built with FastAPI, PostgreSQL and psycopg 3. Users register, log in, manage short links, redirect visitors and read click statistics. The service includes hashed passwords, hashed bearer tokens, rate limiting, request validation, cursor pagination, a consistent error format, structured JSON logs and a health check.
 
